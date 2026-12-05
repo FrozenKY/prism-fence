@@ -1,6 +1,6 @@
 // src/taskbar_btn.rs — 底部任务栏最左侧「浮出栅栏 / 1分钟自动沉底」悬浮胶囊按钮
 use crate::control_wnd::WM_APP_POPUP_TRAY_MENU;
-use crate::fence_wnd::{peek_remaining_seconds, toggle_peek_fences_topmost};
+use crate::fence_wnd::{is_taskbar_btn_enabled, peek_remaining_seconds, toggle_peek_fences_topmost};
 use crate::renderer::render_and_present_taskbar_pill;
 use crate::win_api::*;
 use std::cell::RefCell;
@@ -178,7 +178,9 @@ unsafe fn is_taskbar_covered_by_fullscreen(tray_hwnd: HWND, self_hwnd: HWND) -> 
         return false;
     }
     let mons = enumerate_monitors();
-    let m = &mons[0];
+    let Some(m) = mons.first() else {
+        return false;
+    };
     frc.left <= m.x && frc.top <= m.y && frc.right >= m.x + m.w && frc.bottom >= m.y + m.h
 }
 
@@ -204,16 +206,20 @@ unsafe fn is_tray_above_self(tray_hwnd: HWND, self_hwnd: HWND) -> bool {
 
 pub fn create_taskbar_peek_button(control_hwnd: HWND) -> HWND {
     ensure_tb_btn_class_registered();
+    let user_enabled = is_taskbar_btn_enabled();
     let init_geo = compute_taskbar_pill_geometry();
     let (x, y, w, h, dpi, init_hidden) = match init_geo {
-        Some((gx, gy, gw, gh, gdpi, _)) => (gx, gy, gw, gh, gdpi, false),
+        Some((gx, gy, gw, gh, gdpi, _)) => (gx, gy, gw, gh, gdpi, !user_enabled),
         None => {
             let mons = enumerate_monitors();
-            let p = &mons[0];
-            let d = p.dpi.max(96);
-            let s = d as f32 / 96.0;
-            let sz = (26.0 * s).round() as i32;
-            (p.x + 10, p.y + p.h - sz - 8, sz, sz, d, true)
+            if let Some(p) = mons.first() {
+                let d = p.dpi.max(96);
+                let s = d as f32 / 96.0;
+                let sz = (26.0 * s).round() as i32;
+                (p.x + 10, p.y + p.h - sz - 8, sz, sz, d, true)
+            } else {
+                (10, 10, 26, 26, 96, true)
+            }
         }
     };
     unsafe {
@@ -292,11 +298,12 @@ pub fn sync_taskbar_peek_button_after_display_change() {
         return;
     }
     unsafe {
+        let user_enabled = is_taskbar_btn_enabled();
         let is_active = peek_remaining_seconds().is_some();
         let geo_opt = compute_taskbar_pill_geometry();
         let (should_hide, geo_vals) = match geo_opt {
             Some((nx, ny, nw, nh, ndpi, thw)) => {
-                let cov = is_taskbar_covered_by_fullscreen(thw, hwnd);
+                let cov = !user_enabled || is_taskbar_covered_by_fullscreen(thw, hwnd);
                 (cov, Some((nx, ny, nw, nh, ndpi)))
             }
             None => (true, None),
@@ -447,11 +454,12 @@ unsafe extern "system" fn taskbar_btn_wnd_proc(
         }
         WM_TIMER => {
             if wp == TIMER_TASKBAR_PILL {
+                let user_enabled = is_taskbar_btn_enabled();
                 let is_active = peek_remaining_seconds().is_some();
                 let geo_opt = compute_taskbar_pill_geometry();
                 let (should_hide, tray_hwnd, geo_vals) = match geo_opt {
                     Some((nx, ny, nw, nh, ndpi, thw)) => {
-                        let cov = is_taskbar_covered_by_fullscreen(thw, hwnd);
+                        let cov = !user_enabled || is_taskbar_covered_by_fullscreen(thw, hwnd);
                         (cov, thw, Some((nx, ny, nw, nh, ndpi)))
                     }
                     None => (true, 0, None),

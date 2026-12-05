@@ -13,6 +13,7 @@ pub const CONTROL_WND_CLASS: &str = "PrismFenceControlCenterWnd";
 pub const CONTROL_WND_TITLE: &str = "PrismFence 控制中心";
 pub const WM_APP_POPUP_TRAY_MENU: u32 = WM_APP + 10;
 pub const WM_APP_DISPLAY_TOPOLOGY_DIRTY: u32 = WM_APP + 13;
+pub const WM_APP_SYNC_TRAY_ICON: u32 = WM_APP + 14;
 
 const TRAY_ICON_ID: u32 = 1;
 const HOTKEY_ID_SPOTLIGHT: i32 = 9001;
@@ -47,6 +48,8 @@ enum HitZone {
     ToggleSnap,
     ToggleHoverExpand,
     ToggleSingleClick,
+    ToggleTrayIcon,
+    ToggleTaskbarBtn,
     ToggleAutorun,
     SnowToggleEnabled,
     SnowDensityChip(SnowDensity),
@@ -76,6 +79,7 @@ struct ControlState {
     list_area_rect: RECT,
     status_banner: String,
     autorun_cached: bool,
+    tray_icon_added: bool,
     shutting_down: bool,
     keep_containers_event: Option<OwnedHandle>,
     fs_debounce_started: Option<Instant>,
@@ -212,7 +216,7 @@ pub fn create_control_and_tray_window(show_initially: bool) -> Result<HWND, Stri
         let primary = &mons[0];
         let s = primary.scale();
         let w = (920.0 * s).round().min((primary.work_w - 40).max(680) as f32) as i32;
-        let h = (650.0 * s).round().min((primary.work_h - 40).max(500) as f32) as i32;
+        let h = (680.0 * s).round().min((primary.work_h - 40).max(540) as f32) as i32;
         let x = primary.work_x + (primary.work_w - w) / 2;
         let y = primary.work_y + (primary.work_h - h) / 2;
 
@@ -255,6 +259,7 @@ pub fn create_control_and_tray_window(show_initially: bool) -> Result<HWND, Stri
                     "系统常驻守护中 · 关掉此窗口不影响桌面栅栏，退出程序时图标将自动无损归还桌面"
                         .to_string(),
                 autorun_cached: is_autorun_enabled(),
+                tray_icon_added: false,
                 shutting_down: false,
                 keep_containers_event: None,
                 fs_debounce_started: None,
@@ -265,7 +270,7 @@ pub fn create_control_and_tray_window(show_initially: bool) -> Result<HWND, Stri
             });
         });
 
-        add_or_restore_tray_icon(hwnd);
+        // 托盘图标延迟到 init_desktop_engine 加载配置后通过 sync_tray_icon_visibility 同步，避免设为隐藏时启动闪烁
         // 挂接零注入 WinEvent 监听（捕获右下角“显示桌面”/Win+D 前景与最小化切换）+ 150ms 轻量 Z 序守卫
         let mut hooks = Vec::new();
         let h_fg = SetWinEventHook(
@@ -326,6 +331,15 @@ pub fn create_control_and_tray_window(show_initially: bool) -> Result<HWND, Stri
 }
 
 unsafe fn add_or_restore_tray_icon(hwnd: HWND) {
+    let already_added = CTRL_STATE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(|s| s.tray_icon_added))
+            .unwrap_or(false)
+    });
+    if already_added {
+        return;
+    }
     let hinst = GetModuleHandleW(null());
     let mut hicon = LoadIconW(hinst, std::ptr::without_provenance(1));
     if hicon == 0 {
@@ -343,7 +357,15 @@ unsafe fn add_or_restore_tray_icon(hwnd: HWND) {
     for (i, &ch) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
         nid.szTip[i] = ch;
     }
-    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+        CTRL_STATE.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(st) = b.as_mut() {
+                    st.tray_icon_added = true;
+                }
+            }
+        });
+    }
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND) {
@@ -352,6 +374,30 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
     nid.hWnd = hwnd;
     nid.uID = TRAY_ICON_ID;
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    CTRL_STATE.with(|cell| {
+        if let Ok(mut b) = cell.try_borrow_mut() {
+            if let Some(st) = b.as_mut() {
+                st.tray_icon_added = false;
+            }
+        }
+    });
+}
+
+pub unsafe fn sync_tray_icon_visibility(hwnd: HWND) {
+    if hwnd == 0 {
+        return;
+    }
+    let show = ENGINE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(|e| e.config.show_tray_icon))
+            .unwrap_or(true)
+    });
+    if show {
+        add_or_restore_tray_icon(hwnd);
+    } else {
+        remove_tray_icon(hwnd);
+    }
 }
 
 pub unsafe fn perform_graceful_shutdown(hwnd: HWND, evacuate_to_desktop: bool) {
@@ -451,9 +497,17 @@ unsafe extern "system" fn control_wnd_proc(
             .unwrap_or(0)
     });
     if tb_msg != 0 && msg == tb_msg {
-        add_or_restore_tray_icon(hwnd);
-        // Explorer 重启后自动重新接管隐藏原生桌面散乱图标并重绑宿主，并重建状态栏飘雪层
+        CTRL_STATE.with(|cell| {
+            if let Ok(mut b) = cell.try_borrow_mut() {
+                if let Some(st) = b.as_mut() {
+                    st.tray_icon_added = false;
+                }
+            }
+        });
+        sync_tray_icon_visibility(hwnd);
+        // Explorer 重启后自动重新接管隐藏原生桌面散乱图标并重绑宿主，并重建状态栏飘雪层与浮出按钮
         ensure_native_desktop_container_takeover();
+        crate::taskbar_btn::sync_taskbar_peek_button_after_display_change();
         crate::taskbar_snow::notify_environment_changed();
         return 0;
     }
@@ -466,7 +520,7 @@ unsafe extern "system" fn control_wnd_proc(
                 let dpi = GetDpiForWindow(hwnd).max(96);
                 let s = (dpi as f32) / 96.0;
                 (*mmi).ptMinTrackSize.x = (740.0 * s).round() as i32;
-                (*mmi).ptMinTrackSize.y = (520.0 * s).round() as i32;
+                (*mmi).ptMinTrackSize.y = (560.0 * s).round() as i32;
             }
             0
         }
@@ -545,6 +599,11 @@ unsafe extern "system" fn control_wnd_proc(
         }
         WM_APP_POPUP_TRAY_MENU => {
             show_tray_popup_menu(hwnd);
+            0
+        }
+        WM_APP_SYNC_TRAY_ICON => {
+            sync_tray_icon_visibility(hwnd);
+            let _ = InvalidateRect(hwnd, null(), 0);
             0
         }
         WM_DESTROY => {
@@ -1214,6 +1273,44 @@ unsafe fn dispatch_control_click(hwnd: HWND, zone: HitZone) {
             });
             let _ = InvalidateRect(hwnd, null(), 0);
         }
+        HitZone::ToggleTrayIcon => {
+            let mut next_show = true;
+            ENGINE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(eng) = b.as_mut() {
+                        eng.config.show_tray_icon = !eng.config.show_tray_icon;
+                        next_show = eng.config.show_tray_icon;
+                        let _ = eng.config.save_atomic();
+                    }
+                }
+            });
+            sync_tray_icon_visibility(hwnd);
+            set_control_banner_message(if next_show {
+                "已显示任务栏右下角托盘图标"
+            } else {
+                "已隐藏任务栏托盘图标（右键任意栅栏或再次运行 PrismFence 可随时重新显示）"
+            });
+            let _ = InvalidateRect(hwnd, null(), 0);
+        }
+        HitZone::ToggleTaskbarBtn => {
+            let mut next_show = true;
+            ENGINE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(eng) = b.as_mut() {
+                        eng.config.show_taskbar_btn = !eng.config.show_taskbar_btn;
+                        next_show = eng.config.show_taskbar_btn;
+                        let _ = eng.config.save_atomic();
+                    }
+                }
+            });
+            crate::taskbar_btn::sync_taskbar_peek_button_after_display_change();
+            set_control_banner_message(if next_show {
+                "已显示任务栏左侧悬浮浮出按钮"
+            } else {
+                "已隐藏任务栏左侧悬浮浮出按钮"
+            });
+            let _ = InvalidateRect(hwnd, null(), 0);
+        }
         HitZone::ToggleAutorun => {
             let next = CTRL_STATE.with(|cell| {
                 cell.try_borrow()
@@ -1385,6 +1482,8 @@ unsafe fn show_snapshot_menu(hwnd: HWND) {
         if let Some(chosen) = snaps.get(cmd - 1000) {
             match AppConfig::load_from_file(chosen).and_then(apply_restored_config) {
                 Ok(()) => {
+                    sync_tray_icon_visibility(hwnd);
+                    crate::taskbar_btn::sync_taskbar_peek_button_after_display_change();
                     set_control_banner_message(format!("已成功回滚至快照：{}", chosen.display()));
                 }
                 Err(e) => set_control_banner_message(format!("恢复快照失败（已保留当前布局）：{}", e)),
@@ -1398,14 +1497,20 @@ unsafe fn show_tray_popup_menu(hwnd: HWND) {
     if hmenu == 0 {
         return;
     }
-    let (all_hidden, snow_enabled) = ENGINE.with(|cell| {
+    let (all_hidden, snow_enabled, show_tray_icon, show_taskbar_btn) = ENGINE.with(|cell| {
         cell.try_borrow()
             .ok()
             .and_then(|b| {
-                b.as_ref()
-                    .map(|e| (e.config.all_fences_hidden, e.config.taskbar_snow.enabled))
+                b.as_ref().map(|e| {
+                    (
+                        e.config.all_fences_hidden,
+                        e.config.taskbar_snow.enabled,
+                        e.config.show_tray_icon,
+                        e.config.show_taskbar_btn,
+                    )
+                })
             })
-            .unwrap_or((false, true))
+            .unwrap_or((false, true, true, true))
     });
 
     let add = |id: usize, flags: u32, s: &str| {
@@ -1431,6 +1536,16 @@ unsafe fn show_tray_popup_menu(hwnd: HWND) {
         15,
         if snow_enabled { MF_CHECKED } else { 0 },
         "状态栏飘雪特效 (Frost & Snow)",
+    );
+    add(
+        16,
+        if show_tray_icon { MF_CHECKED } else { 0 },
+        "显示任务栏托盘图标 (右下角通知区)",
+    );
+    add(
+        17,
+        if show_taskbar_btn { MF_CHECKED } else { 0 },
+        "显示任务栏浮出按钮 (任务栏左侧)",
     );
     add(
         8,
@@ -1476,6 +1591,12 @@ unsafe fn show_tray_popup_menu(hwnd: HWND) {
         }
         15 => {
             dispatch_control_click(hwnd, HitZone::SnowToggleEnabled);
+        }
+        16 => {
+            dispatch_control_click(hwnd, HitZone::ToggleTrayIcon);
+        }
+        17 => {
+            dispatch_control_click(hwnd, HitZone::ToggleTaskbarBtn);
         }
         8 => {
             if set_autorun_enabled(!autorun_on) {
@@ -2139,12 +2260,23 @@ unsafe fn paint_control_center(hwnd: HWND, hdc: HDC) {
                     cfg_snap.all_fences_hidden,
                 ),
                 (
+                    HitZone::ToggleTrayIcon,
+                    "显示任务栏托盘图标 (右下角通知区)",
+                    cfg_snap.show_tray_icon,
+                ),
+                (
+                    HitZone::ToggleTaskbarBtn,
+                    "显示任务栏浮出按钮 (任务栏左侧)",
+                    cfg_snap.show_taskbar_btn,
+                ),
+                (
                     HitZone::ToggleAutorun,
                     "登录 Windows 时后台自动启动",
                     autorun_cached,
                 ),
             ];
-            let sw_row_h = ((body_top + body_h - cy - 10.0 * s) / 5.0).clamp(24.0 * s, 36.0 * s);
+            let sw_row_h = ((body_top + body_h - cy - 10.0 * s) / (switches.len() as f32))
+                .clamp(22.0 * s, 32.0 * s);
             for &(zone, label, on) in &switches {
                 fonts.draw_text(
                     g,
@@ -2156,7 +2288,7 @@ unsafe fn paint_control_center(hwnd: HWND, hdc: HDC) {
                         Height: sw_row_h,
                     },
                     TextSpec {
-                        px_size: 12.0 * s,
+                        px_size: 11.8 * s,
                         bold: false,
                         color: argb(235, 0xE2E8F0),
                         h_align: STRING_ALIGN_NEAR,
@@ -2164,8 +2296,8 @@ unsafe fn paint_control_center(hwnd: HWND, hdc: HDC) {
                         nowrap: true,
                     },
                 );
-                let pill_w = 40.0 * s;
-                let pill_h = 21.0 * s;
+                let pill_w = 38.0 * s;
+                let pill_h = 20.0 * s;
                 let px = lx + lw - pill_w;
                 let py = cy + (sw_row_h - pill_h) * 0.5;
                 fill_round_rect(
@@ -2186,7 +2318,7 @@ unsafe fn paint_control_center(hwnd: HWND, hdc: HDC) {
                 } else {
                     px + pill_h * 0.5
                 };
-                fill_circle(g, knob_x, py + pill_h * 0.5, 7.8 * s, argb(255, 0xFFFFFF));
+                fill_circle(g, knob_x, py + pill_h * 0.5, 7.4 * s, argb(255, 0xFFFFFF));
                 new_hotzones.push((
                     zone,
                     RECT {
@@ -2916,7 +3048,11 @@ unsafe fn paint_control_center(hwnd: HWND, hdc: HDC) {
             stroke_round_rect(g, qbox, rgba(96, 165, 250, 110), 1.0 * s);
             fonts.draw_text(
                 g,
-                "收起至托盘常驻",
+                if cfg_snap.show_tray_icon {
+                    "收起至托盘常驻"
+                } else {
+                    "隐藏到后台常驻"
+                },
                 RectF {
                     X: qx,
                     Y: qy,

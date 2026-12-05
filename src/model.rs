@@ -1124,6 +1124,8 @@ pub struct AppConfig {
     pub hover_expand_rollup: bool,
     pub single_click_open: bool,
     pub all_fences_hidden: bool,
+    pub show_tray_icon: bool,
+    pub show_taskbar_btn: bool,
     pub hide_native_icons: bool,
     pub containers_migrated_v3: bool,
     pub autorun_initialized: bool,
@@ -1155,6 +1157,8 @@ impl Default for AppConfig {
             hover_expand_rollup: true,
             single_click_open: false,
             all_fences_hidden: false,
+            show_tray_icon: true,
+            show_taskbar_btn: true,
             hide_native_icons: false,
             containers_migrated_v3: false,
             autorun_initialized: false,
@@ -1396,6 +1400,14 @@ impl AppConfig {
             JsonVal::Bool(self.all_fences_hidden),
         );
         m.insert(
+            "show_tray_icon".into(),
+            JsonVal::Bool(self.show_tray_icon),
+        );
+        m.insert(
+            "show_taskbar_btn".into(),
+            JsonVal::Bool(self.show_taskbar_btn),
+        );
+        m.insert(
             "hide_native_icons".into(),
             JsonVal::Bool(self.hide_native_icons),
         );
@@ -1514,6 +1526,14 @@ impl AppConfig {
             .get("all_fences_hidden")
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
+        let show_tray_icon = obj
+            .get("show_tray_icon")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(true);
+        let show_taskbar_btn = obj
+            .get("show_taskbar_btn")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(true);
         // v3 物理容器仓模式下，原生桌面默认保持 100% 正常可见，方便双向自由拖放快捷方式与文件
         let hide_native_icons = if raw_version < 3 {
             false
@@ -1644,6 +1664,8 @@ impl AppConfig {
             hover_expand_rollup,
             single_click_open,
             all_fences_hidden,
+            show_tray_icon,
+            show_taskbar_btn,
             hide_native_icons,
             containers_migrated_v3,
             autorun_initialized,
@@ -1881,5 +1903,14 @@ mod tests {
         }
         let compat = AppConfig::from_json(&legacy).expect("compat legacy config");
         assert_eq!(compat.taskbar_snow, TaskbarSnowConfig::default());
+        assert!(compat.show_tray_icon);
+        assert!(compat.show_taskbar_btn);
+
+        // 显隐开关持久化往返校验
+        cfg.show_tray_icon = false;
+        cfg.show_taskbar_btn = false;
+        let parsed_icons = AppConfig::from_json(&cfg.to_json()).expect("roundtrip taskbar icons");
+        assert!(!parsed_icons.show_tray_icon);
+        assert!(!parsed_icons.show_taskbar_btn);
     }
 }

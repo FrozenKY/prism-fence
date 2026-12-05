@@ -5,7 +5,7 @@ use crate::classifier::{
     scan_desktop_entries, scan_fence_container_directory, scan_loose_desktop_files,
     scan_portal_directory, try_find_monitor_for_fence, TopologySwitchKind,
 };
-use crate::control_wnd::WM_APP_DISPLAY_TOPOLOGY_DIRTY;
+use crate::control_wnd::{WM_APP_DISPLAY_TOPOLOGY_DIRTY, WM_APP_SYNC_TRAY_ICON};
 use crate::model::{
     clamp_portal_subpath, is_portal_at_root, lock_portal_write_dir, next_accent_color,
     resolve_portal_entry_for_mutation, resolve_portal_entry_for_open,
@@ -21,6 +21,15 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::Once;
 use std::time::{Duration, Instant};
+
+pub fn is_taskbar_btn_enabled() -> bool {
+    ENGINE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|b| b.as_ref().map(|e| e.config.show_taskbar_btn))
+            .unwrap_or(true)
+    })
+}
 
 pub const FENCE_WND_CLASS: &str = "PrismFenceCardWnd";
 const GHOST_WND_CLASS: &str = "PrismFenceDragGhostWnd";
@@ -4294,6 +4303,8 @@ unsafe fn show_fence_context_menu(
     let mut can_delete_fence = false;
     let mut has_any_items = false;
     let mut ctrl_hwnd = 0;
+    let mut show_tray_icon = true;
+    let mut show_taskbar_btn = true;
 
     let batch_items: Vec<DesktopEntry> = if !selected_entries.is_empty() {
         selected_entries
@@ -4307,6 +4318,8 @@ unsafe fn show_fence_context_menu(
         if let Ok(b) = cell.try_borrow() {
             if let Some(eng) = b.as_ref() {
                 ctrl_hwnd = eng.control_notify_hwnd;
+                show_tray_icon = eng.config.show_tray_icon;
+                show_taskbar_btn = eng.config.show_taskbar_btn;
                 fence_snapshot = eng.config.fences.iter().find(|f| f.id == fence_id).cloned();
                 if let Some(rt) = eng.runtimes.get(&fence_id) {
                     has_any_items = !rt.items.is_empty();
@@ -4516,6 +4529,18 @@ unsafe fn show_fence_context_menu(
         append_str(hmenu, 0, 206, "新建文件夹门户...");
         append_str(hmenu, 0, 207, "全局闪电搜索 (Alt+F)");
         append_str(hmenu, 0, 208, "打开 PrismFence 控制中心");
+        append_str(
+            hmenu,
+            if show_tray_icon { MF_CHECKED } else { 0 },
+            220,
+            "显示任务栏托盘图标 (右下角通知区)",
+        );
+        append_str(
+            hmenu,
+            if show_taskbar_btn { MF_CHECKED } else { 0 },
+            221,
+            "显示任务栏浮出按钮 (任务栏左侧)",
+        );
 
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
         append_str(
@@ -4729,6 +4754,32 @@ unsafe fn show_fence_context_menu(
             if ctrl_hwnd != 0 {
                 let _ = PostMessageW(ctrl_hwnd, WM_APP_SHOW_CONTROL, 0, 0);
             }
+        }
+        220 => {
+            ENGINE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(eng) = b.as_mut() {
+                        eng.config.show_tray_icon = !eng.config.show_tray_icon;
+                        let _ = eng.config.save_atomic();
+                    }
+                }
+            });
+            if ctrl_hwnd != 0 {
+                let _ = PostMessageW(ctrl_hwnd, WM_APP_SYNC_TRAY_ICON, 0, 0);
+            }
+            notify_control_panel_refresh();
+        }
+        221 => {
+            ENGINE.with(|cell| {
+                if let Ok(mut b) = cell.try_borrow_mut() {
+                    if let Some(eng) = b.as_mut() {
+                        eng.config.show_taskbar_btn = !eng.config.show_taskbar_btn;
+                        let _ = eng.config.save_atomic();
+                    }
+                }
+            });
+            crate::taskbar_btn::sync_taskbar_peek_button_after_display_change();
+            notify_control_panel_refresh();
         }
         209 => {
             if let Err(e) = delete_fence_by_id(fence_id) {

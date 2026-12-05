@@ -18,7 +18,8 @@ use crate::classifier::{
 };
 use crate::control_wnd::{
     attach_guard_keep_event_to_control, attach_watchers_to_control, create_control_and_tray_window,
-    refresh_control_autorun_state, set_control_banner_message, CONTROL_WND_CLASS,
+    refresh_control_autorun_state, set_control_banner_message, sync_tray_icon_visibility,
+    CONTROL_WND_CLASS,
 };
 use crate::fence_wnd::init_desktop_engine;
 use crate::json::JsonVal;
@@ -135,6 +136,9 @@ fn main() {
                 }
             };
             let startup_warn = init_desktop_engine(ctrl_hwnd, guard_ready);
+            unsafe {
+                sync_tray_icon_visibility(ctrl_hwnd);
+            }
             refresh_control_autorun_state();
             let _ = create_taskbar_peek_button(ctrl_hwnd);
             if let Some(warn) = startup_warn.or(guard_warn) {
