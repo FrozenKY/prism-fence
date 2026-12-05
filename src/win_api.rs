@@ -2137,14 +2137,22 @@ impl MonitorInfo {
     }
 
     pub fn contains_point(&self, px: i32, py: i32) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+        let px = px as i64;
+        let py = py as i64;
+        let x0 = self.x as i64;
+        let y0 = self.y as i64;
+        px >= x0 && px < x0 + (self.w as i64) && py >= y0 && py < y0 + (self.h as i64)
     }
 
     pub fn work_contains_point(&self, px: i32, py: i32) -> bool {
-        px >= self.work_x
-            && px < self.work_x + self.work_w
-            && py >= self.work_y
-            && py < self.work_y + self.work_h
+        let px = px as i64;
+        let py = py as i64;
+        let x0 = self.work_x as i64;
+        let y0 = self.work_y as i64;
+        px >= x0
+            && px < x0 + (self.work_w as i64)
+            && py >= y0
+            && py < y0 + (self.work_h as i64)
     }
 }
 
@@ -2171,8 +2179,9 @@ pub fn sanitize_monitor_stable_id(raw: &str) -> String {
 
 unsafe fn query_monitor_stable_id(gdi_device: &str) -> String {
     let wdev = to_wide(gdi_device);
+    let mut fallback = String::new();
+    // 优先遍历两轮中的 DISPLAY_DEVICE_ACTIVE 活跃监视器，避免首轮命中历史非活动设备就提前返回
     for &flags in &[EDD_GET_DEVICE_INTERFACE_NAME, 0u32] {
-        let mut fallback = String::new();
         for idx in 0..16u32 {
             let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
             dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
@@ -2191,9 +2200,9 @@ unsafe fn query_monitor_stable_id(gdi_device: &str) -> String {
                 fallback = norm;
             }
         }
-        if !fallback.is_empty() {
-            return fallback;
-        }
+    }
+    if !fallback.is_empty() {
+        return fallback;
     }
     sanitize_monitor_stable_id(gdi_device)
 }

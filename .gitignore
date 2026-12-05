@@ -7,7 +7,9 @@
 *.lib
 *.exp
 
-# 本地临时文件与备份
+# 本地临时文件、配置与快照（切勿提交包含本机路径与设备标识的运行期文件）
+config.json
+snapshots/
 *.tmp
 *.bak
 *.log

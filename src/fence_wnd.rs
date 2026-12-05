@@ -1,10 +1,9 @@
 // src/fence_wnd.rs — 零重入锁绘制、门户沙箱、防漂移拖拽与桌面栅栏交互状态机
 use crate::classifier::{
     apply_display_topology_transition, build_auto_layout_fences, capture_current_layout_profile,
-    clamp_fence_to_monitors, find_monitor_for_fence, make_stable_key_id,
-    relayout_all_fences_aligned_for_current_monitors, scan_desktop_entries,
-    scan_fence_container_directory, scan_loose_desktop_files, scan_portal_directory,
-    TopologySwitchKind,
+    clamp_fence_to_monitors, make_stable_key_id, relayout_all_fences_aligned_for_current_monitors,
+    scan_desktop_entries, scan_fence_container_directory, scan_loose_desktop_files,
+    scan_portal_directory, try_find_monitor_for_fence, TopologySwitchKind,
 };
 use crate::control_wnd::WM_APP_DISPLAY_TOPOLOGY_DIRTY;
 use crate::model::{
@@ -725,7 +724,9 @@ pub fn handle_display_topology_changed() -> Option<String> {
 
         // 同步刷新所有已创建栅栏窗口的目标屏幕 DPI，避免跨 DPI 屏切换/复位时出现首帧比例错位
         for f in &eng.config.fences {
-            let target_dpi = find_monitor_for_fence(f, &monitors).dpi.max(96);
+            let target_dpi = try_find_monitor_for_fence(f, &monitors)
+                .map(|m| m.dpi.max(96))
+                .unwrap_or(96);
             if let Some(rt) = eng.runtimes.get_mut(&f.id) {
                 if rt.dpi != target_dpi {
                     rt.dpi = target_dpi;
@@ -801,7 +802,9 @@ pub fn align_current_display_layout_command() -> Result<String, String> {
                     &item_counts,
                 );
                 for f in &eng.config.fences {
-                    let target_dpi = find_monitor_for_fence(f, &monitors).dpi.max(96);
+                    let target_dpi = try_find_monitor_for_fence(f, &monitors)
+                .map(|m| m.dpi.max(96))
+                .unwrap_or(96);
                     if let Some(rt) = eng.runtimes.get_mut(&f.id) {
                         rt.dpi = target_dpi;
                         rt.hover_expanded = false;
@@ -2428,7 +2431,9 @@ pub fn sync_windows_and_items_and_repaint(ensure_z_bottom: bool) -> bool {
                 distribute_entries_to_runtimes(eng);
                 all_hidden = !are_fences_effectively_visible(eng);
                 for f in &eng.config.fences {
-                    let target_dpi = find_monitor_for_fence(f, &monitors_for_dpi).dpi.max(96);
+                    let target_dpi = try_find_monitor_for_fence(f, &monitors_for_dpi)
+                        .map(|m| m.dpi.max(96))
+                        .unwrap_or(96);
                     if let Some(rt) = eng.runtimes.get_mut(&f.id) {
                         rt.dpi = target_dpi;
                         if ensure_z_bottom && !all_hidden {
@@ -3248,10 +3253,22 @@ unsafe fn apply_or_defer_fence_dpi(hwnd: HWND, new_dpi: u32, suggested: RECT) {
                         }
                     }
                     if !need_repaint {
-                        if let Some(f) = eng.config.fences.iter().find(|f| f.id == fid) {
+                        if let (Some(f), Some(rt)) = (
+                            eng.config.fences.iter().find(|f| f.id == fid),
+                            eng.runtimes.get(&fid),
+                        ) {
+                            let is_col = f.rolled_up && !rt.hover_expanded;
+                            let exp_h = if is_col {
+                                compute_fence_metrics(f, rt, eng.config.icon_scale, true).rolled_win_h
+                            } else {
+                                f.h
+                            };
                             let mut wrc = RECT::default();
                             if GetWindowRect(hwnd, &mut wrc) != 0
-                                && (wrc.left != f.x || wrc.top != f.y || wrc.width() != f.w)
+                                && (wrc.left != f.x
+                                    || wrc.top != f.y
+                                    || wrc.width() != f.w
+                                    || wrc.height() != exp_h)
                             {
                                 need_repaint = true;
                             }
@@ -3886,7 +3903,9 @@ unsafe fn handle_fence_lbutton_up(hwnd: HWND, cx: i32, cy: i32) {
                 if let Some(&fid) = eng.hwnd_to_id.get(&hwnd) {
                     if let Some(f) = eng.config.fences.iter_mut().find(|f| f.id == fid) {
                         clamp_fence_to_monitors(f, &mons);
-                        let target_dpi = find_monitor_for_fence(f, &mons).dpi.max(96);
+                        let target_dpi = try_find_monitor_for_fence(f, &mons)
+                            .map(|m| m.dpi.max(96))
+                            .unwrap_or(96);
                         if let Some(rt) = eng.runtimes.get_mut(&fid) {
                             rt.dpi = target_dpi;
                         }

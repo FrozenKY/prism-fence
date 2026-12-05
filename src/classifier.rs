@@ -1022,83 +1022,135 @@ fn now_epoch_secs() -> u64 {
 }
 
 fn rect_overlap_area(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> i64 {
-    let x1 = a.0.max(b.0);
-    let y1 = a.1.max(b.1);
-    let x2 = (a.0 + a.2).min(b.0 + b.2);
-    let y2 = (a.1 + a.3).min(b.1 + b.3);
+    let ax1 = a.0 as i64;
+    let ay1 = a.1 as i64;
+    let ax2 = ax1 + (a.2.max(0) as i64);
+    let ay2 = ay1 + (a.3.max(0) as i64);
+    let bx1 = b.0 as i64;
+    let by1 = b.1 as i64;
+    let bx2 = bx1 + (b.2.max(0) as i64);
+    let by2 = by1 + (b.3.max(0) as i64);
+    let x1 = ax1.max(bx1);
+    let y1 = ay1.max(by1);
+    let x2 = ax2.min(bx2);
+    let y2 = ay2.min(by2);
     if x2 > x1 && y2 > y1 {
-        ((x2 - x1) as i64) * ((y2 - y1) as i64)
+        (x2 - x1).saturating_mul(y2 - y1)
     } else {
         0
     }
 }
 
-/// 按中心点、最大交集面积与设备名解析栅栏当前归属的显示器
-pub fn find_monitor_for_fence<'a>(fence: &FenceGroup, monitors: &'a [MonitorInfo]) -> &'a MonitorInfo {
-    let vis_h = if fence.rolled_up { 56 } else { fence.h };
-    let cx = fence.x + fence.w / 2;
-    let cy = fence.y + vis_h / 2;
-
-    if let Some(m) = monitors.iter().find(|m| m.work_contains_point(cx, cy)) {
-        return m;
+fn estimated_fence_vis_h(fence: &FenceGroup, mon_scale: f32) -> i32 {
+    if fence.rolled_up {
+        (54.0 * mon_scale.max(1.0)).round() as i32
+    } else {
+        fence.h.max(1)
     }
-    if let Some(m) = monitors.iter().find(|m| m.contains_point(cx, cy)) {
-        return m;
+}
+
+fn fence_center_i64(fence: &FenceGroup, mon_scale: f32) -> (i64, i64) {
+    let vis_h = estimated_fence_vis_h(fence, mon_scale) as i64;
+    let cx = (fence.x as i64) + (fence.w.max(0) as i64) / 2;
+    let cy = (fence.y as i64) + vis_h / 2;
+    (cx, cy)
+}
+
+fn i64_point_in_rect(px: i64, py: i64, rx: i32, ry: i32, rw: i32, rh: i32) -> bool {
+    let x0 = rx as i64;
+    let y0 = ry as i64;
+    px >= x0 && px < x0 + (rw.max(0) as i64) && py >= y0 && py < y0 + (rh.max(0) as i64)
+}
+
+/// 空切片安全版本：按中心点、最大交集面积与设备名解析栅栏当前归属的显示器
+pub fn try_find_monitor_for_fence<'a>(
+    fence: &FenceGroup,
+    monitors: &'a [MonitorInfo],
+) -> Option<&'a MonitorInfo> {
+    if monitors.is_empty() {
+        return None;
+    }
+    if let Some(m) = monitors.iter().find(|m| {
+        let (cx, cy) = fence_center_i64(fence, m.scale());
+        i64_point_in_rect(cx, cy, m.work_x, m.work_y, m.work_w, m.work_h)
+    }) {
+        return Some(m);
+    }
+    if let Some(m) = monitors.iter().find(|m| {
+        let (cx, cy) = fence_center_i64(fence, m.scale());
+        i64_point_in_rect(cx, cy, m.x, m.y, m.w, m.h)
+    }) {
+        return Some(m);
     }
 
     let mut best_overlap: Option<(i64, &'a MonitorInfo)> = None;
     for m in monitors {
+        let vis_h = estimated_fence_vis_h(fence, m.scale());
         let ov = rect_overlap_area((fence.x, fence.y, fence.w, vis_h), (m.x, m.y, m.w, m.h));
         if ov > 0 && best_overlap.map(|(a, _)| ov > a).unwrap_or(true) {
             best_overlap = Some((ov, m));
         }
     }
     if let Some((_, m)) = best_overlap {
-        return m;
+        return Some(m);
     }
 
     if let Some(m) = monitors
         .iter()
         .find(|m| m.device == fence.monitor_device || m.stable_key() == fence.monitor_device)
     {
-        return m;
+        return Some(m);
     }
-    &monitors[0]
+    monitors.first()
+}
+
+/// 按中心点、最大交集面积与设备名解析栅栏当前归属的显示器（要求 `monitors` 非空）
+pub fn find_monitor_for_fence<'a>(fence: &FenceGroup, monitors: &'a [MonitorInfo]) -> &'a MonitorInfo {
+    try_find_monitor_for_fence(fence, monitors).expect("monitors must be non-empty")
 }
 
 fn fence_center_on_any_monitor(fence: &FenceGroup, monitors: &[MonitorInfo]) -> bool {
-    let vis_h = if fence.rolled_up { 56 } else { fence.h };
-    let cx = fence.x + fence.w / 2;
-    let cy = fence.y + vis_h / 2;
-    monitors.iter().any(|m| m.contains_point(cx, cy))
+    monitors.iter().any(|m| {
+        let (cx, cy) = fence_center_i64(fence, m.scale());
+        i64_point_in_rect(cx, cy, m.x, m.y, m.w, m.h)
+    })
 }
 
 fn clamp_fence_to_single_monitor(fence: &mut FenceGroup, best: &MonitorInfo) {
     fence.monitor_device = best.device.clone();
-    let max_w = (best.work_w - 16).max(200);
-    let max_h = (best.work_h - 16).max(130);
-    fence.w = fence.w.clamp(200.min(max_w), max_w);
-    fence.h = fence.h.clamp(130.min(max_h), max_h);
+    let work_w = best.work_w.max(64) as i64;
+    let work_h = best.work_h.max(48) as i64;
+    let pad_x = if work_w >= 232 { 8i64 } else { 0i64 };
+    let pad_y = if work_h >= 162 { 8i64 } else { 0i64 };
 
-    let min_x = best.work_x + 8;
-    let max_x = (best.work_x + best.work_w - fence.w - 8).max(min_x);
-    fence.x = fence.x.clamp(min_x, max_x);
+    let max_w = (work_w - pad_x * 2).max(64);
+    let min_w = 200i64.min(max_w);
+    let max_h = (work_h - pad_y * 2).max(48);
+    let min_h = 130i64.min(max_h);
+
+    let fw = (fence.w as i64).clamp(min_w, max_w);
+    let fh = (fence.h as i64).clamp(min_h, max_h);
+    fence.w = fw as i32;
+    fence.h = fh as i32;
+
+    let min_x = (best.work_x as i64) + pad_x;
+    let max_x = ((best.work_x as i64) + work_w - fw - pad_x).max(min_x);
+    fence.x = (fence.x as i64).clamp(min_x, max_x) as i32;
 
     let eff_h = if fence.rolled_up {
-        (54.0 * best.scale()).round() as i32
+        ((54.0 * best.scale()).round() as i64).min(max_h)
     } else {
-        fence.h
+        fh
     };
-    let min_y = best.work_y + 8;
-    let max_y = (best.work_y + best.work_h - eff_h - 8).max(min_y);
-    fence.y = fence.y.clamp(min_y, max_y);
+    let min_y = (best.work_y as i64) + pad_y;
+    let max_y = ((best.work_y as i64) + work_h - eff_h - pad_y).max(min_y);
+    fence.y = (fence.y as i64).clamp(min_y, max_y) as i32;
 }
 
 pub fn clamp_fence_to_monitors(fence: &mut FenceGroup, monitors: &[MonitorInfo]) {
-    if monitors.is_empty() {
+    let Some(best) = try_find_monitor_for_fence(fence, monitors) else {
         return;
-    }
-    let best = find_monitor_for_fence(fence, monitors);
+    };
     clamp_fence_to_single_monitor(fence, best);
 }
 
@@ -1285,9 +1337,9 @@ pub fn layout_fences_on_single_monitor(
         let sum_w: f32 = bucket.iter().map(|&(_, _, w)| w).sum::<f32>().max(1.0);
         let mut cur_y = work_top;
 
-        for (i, &(_, fidx, weight)) in bucket.iter().enumerate() {
-            let rem_cards = (n - (i as i32) - 1).max(0);
-            let (cy, ch, rolled_up) = if can_fit_all_expanded {
+        if can_fit_all_expanded {
+            for (i, &(_, fidx, weight)) in bucket.iter().enumerate() {
+                let rem_cards = (n - (i as i32) - 1).max(0);
                 let extra_pool = (usable_h - n * min_exp_h).max(0);
                 let ch = if rem_cards == 0 {
                     // 尾张严格吃满到 work_bot，确保各列底边 0 像素齐平
@@ -1300,46 +1352,95 @@ pub fn layout_fences_on_single_monitor(
                 };
                 let cy = cur_y;
                 cur_y = cy + ch + eff_row_gap;
-                (cy, ch, false)
-            } else {
-                // 极端小屏兜底：首张展开，溢出项卷起并在工作区内均匀步进，绝不越界
-                let is_rolled = i > 0 && (cur_y + min_exp_h > work_bot);
-                let ch = ((180.0 * s).round() as i32).clamp(min_exp_h, total_h);
-                let vis_h = if is_rolled {
-                    rolled_vis_h.min(total_h)
-                } else {
-                    ch
-                };
-                let avail_span = (work_bot - work_top - vis_h).max(0);
-                let step_y = if n > 1 {
-                    (avail_span / (n - 1)).min(vis_h + eff_row_gap)
-                } else {
-                    0
-                };
-                let cy = if i == 0 {
-                    work_top
-                } else {
-                    (work_top + (i as i32) * step_y)
-                        .clamp(mon.work_y + 8, (mon_bot - vis_h - 8).max(mon.work_y + 8))
-                };
-                cur_y = cy + vis_h + eff_row_gap;
-                (cy, ch, is_rolled)
-            };
 
-            let f = &mut fences[fidx];
-            f.x = col_x;
-            f.y = cy;
-            f.w = col_w;
-            f.h = ch;
-            f.rolled_up = rolled_up;
-            f.monitor_device = mon.device.clone();
-            clamp_fence_to_single_monitor(f, mon);
+                let f = &mut fences[fidx];
+                f.x = col_x;
+                f.y = cy;
+                f.w = col_w;
+                f.h = ch;
+                f.rolled_up = false;
+                f.monitor_device = mon.device.clone();
+                clamp_fence_to_single_monitor(f, mon);
+            }
+        } else {
+            // 小屏高密度自适应：先计算卷起后整列无重叠能放下的最大展开张数，再严格按真实可见高度顺序累加 cur_y，杜绝重叠
+            let r_vis = rolled_vis_h.min(total_h).max(24);
+            let min_gap = 4.min(gap);
+            let all_rolled_need = n * r_vis + (n - 1).max(0) * min_gap;
+            if all_rolled_need <= total_h {
+                // 在保证剩余卡片卷起零重叠前提下，贪心决定从前到后最多可展开几张
+                let mut exp_count = 0i32;
+                let mut row_gap_f = min_gap;
+                for try_exp in (0..=n).rev() {
+                    let need = try_exp * min_exp_h + (n - try_exp) * r_vis + (n - 1).max(0) * min_gap;
+                    if need <= total_h {
+                        exp_count = try_exp;
+                        if n > 1 {
+                            let slack = total_h - (try_exp * min_exp_h + (n - try_exp) * r_vis);
+                            row_gap_f = (slack / (n - 1)).clamp(min_gap, gap);
+                        }
+                        break;
+                    }
+                }
+                let exp_pool = (total_h - (n - exp_count) * r_vis - (n - 1).max(0) * row_gap_f).max(0);
+                let per_exp_h = if exp_count > 0 {
+                    (exp_pool / exp_count).clamp(min_exp_h, total_h)
+                } else {
+                    ((180.0 * s).round() as i32).clamp(min_exp_h, total_h)
+                };
+                for (i, &(_, fidx, _)) in bucket.iter().enumerate() {
+                    let is_rolled = (i as i32) >= exp_count;
+                    let ch = if is_rolled {
+                        ((180.0 * s).round() as i32).clamp(min_exp_h, total_h)
+                    } else if (i as i32) + 1 == exp_count {
+                        let rem_rolled = (n - exp_count) * (r_vis + row_gap_f);
+                        (work_bot - cur_y - rem_rolled).clamp(min_exp_h, total_h)
+                    } else {
+                        per_exp_h
+                    };
+                    let vis_h = if is_rolled { r_vis } else { ch };
+                    let cy = cur_y;
+                    cur_y = cy + vis_h + row_gap_f;
+
+                    let f = &mut fences[fidx];
+                    f.x = col_x;
+                    f.y = cy;
+                    f.w = col_w;
+                    f.h = ch;
+                    f.rolled_up = is_rolled;
+                    f.monitor_device = mon.device.clone();
+                    clamp_fence_to_single_monitor(f, mon);
+                }
+            } else {
+                // 极端超小工作区（连全部卷起标题栏都超出高度）：全部卷起并在工作区内均匀步进兜底，绝不越界
+                let avail_span = (work_bot - work_top - r_vis).max(0);
+                let step_y = if n > 1 { avail_span / (n - 1) } else { 0 };
+                let ch = ((180.0 * s).round() as i32).clamp(min_exp_h.min(total_h), total_h);
+                for (i, &(_, fidx, _)) in bucket.iter().enumerate() {
+                    let cy = (work_top + (i as i32) * step_y)
+                        .clamp(mon.work_y, (mon_bot - r_vis).max(mon.work_y));
+                    let f = &mut fences[fidx];
+                    f.x = col_x;
+                    f.y = cy;
+                    f.w = col_w;
+                    f.h = ch;
+                    f.rolled_up = true;
+                    f.monitor_device = mon.device.clone();
+                    clamp_fence_to_single_monitor(f, mon);
+                }
+            }
         }
     }
 }
 
-/// 将当前 `cfg.fences` 按 `monitors` 捕获并写入 `cfg.layout_profiles[exact_key]`
-pub fn capture_current_layout_profile(
+fn sorted_monitor_ids(monitors: &[MonitorInfo]) -> Vec<String> {
+    let mut ids: Vec<String> = monitors.iter().map(|m| m.stable_key().to_string()).collect();
+    ids.sort();
+    ids
+}
+
+/// 内部强制落档：仅在已完成拓扑对齐或初始化，确认 `cfg.fences` 属于当前 `monitors` 后写入档案
+fn capture_layout_profile_force(
     cfg: &mut AppConfig,
     monitors: &[MonitorInfo],
     user_customized: bool,
@@ -1361,8 +1462,8 @@ pub fn capture_current_layout_profile(
                 h: f.h,
                 rolled_up: f.rolled_up,
                 monitor_id: mon.stable_key().to_string(),
-                rel_x: f.x - mon.work_x,
-                rel_y: f.y - mon.work_y,
+                rel_x: ((f.x as i64) - (mon.work_x as i64)).clamp(-65536, 65536) as i32,
+                rel_y: ((f.y as i64) - (mon.work_y as i64)).clamp(-65536, 65536) as i32,
             },
         );
     }
@@ -1376,6 +1477,7 @@ pub fn capture_current_layout_profile(
         DisplayLayoutProfile {
             geometry_key: geom_key,
             label,
+            monitor_ids: sorted_monitor_ids(monitors),
             user_customized: user_customized || keep_custom,
             layout_algo_ver: CURRENT_LAYOUT_ALGO_VER,
             last_used_secs: now_epoch_secs(),
@@ -1386,19 +1488,47 @@ pub fn capture_current_layout_profile(
     cfg.prune_layout_profiles(&exact_key, 24);
 }
 
+/// 仅当当前枚举到的显示器拓扑与 `cfg.active_layout_key` 一致（或尚无活动键）时才捕获更新档案；
+/// 若正处于拔插屏 350ms 防抖窗口内（拓扑已变但尚未切换完成），严禁用旧拓扑坐标覆盖目标拓扑档案！
+/// 仅把单属性变动（如折叠态 `rolled_up`）安全回写到原活动档案，返回是否成功写入当前拓扑。
+pub fn capture_current_layout_profile(
+    cfg: &mut AppConfig,
+    monitors: &[MonitorInfo],
+    user_customized: bool,
+) -> bool {
+    if monitors.is_empty() || cfg.fences.is_empty() {
+        return false;
+    }
+    let (exact_key, _, _) = compute_display_topology_keys(monitors);
+    if !cfg.active_layout_key.is_empty() && cfg.active_layout_key != exact_key {
+        // 防抖窗口保护：不同步旧坐标去覆盖新拓扑，仅同步折叠态到旧拓扑档案避免丢失本次切换动作
+        if let Some(old_prof) = cfg.layout_profiles.get_mut(&cfg.active_layout_key) {
+            for f in &cfg.fences {
+                if let Some(snap) = old_prof.fences.get_mut(&f.id) {
+                    snap.rolled_up = f.rolled_up;
+                }
+            }
+            if user_customized {
+                old_prof.user_customized = true;
+            }
+        }
+        return false;
+    }
+    capture_layout_profile_force(cfg, monitors, user_customized);
+    true
+}
+
 /// 当从已保存拓扑恢复时，为离开期间新创建的栅栏寻找一个尽量不遮挡已复位栅栏的安全位置
 fn place_new_fence_without_overlap(
     fence: &mut FenceGroup,
     placed_rects: &[(i32, i32, i32, i32)],
     monitors: &[MonitorInfo],
 ) {
-    let mon = find_monitor_for_fence(fence, monitors);
-    clamp_fence_to_single_monitor(fence, mon);
-    let vis_h = if fence.rolled_up {
-        (54.0 * mon.scale()).round() as i32
-    } else {
-        fence.h
+    let Some(mon) = try_find_monitor_for_fence(fence, monitors) else {
+        return;
     };
+    clamp_fence_to_single_monitor(fence, mon);
+    let vis_h = estimated_fence_vis_h(fence, mon.scale());
     let cur_overlap: i64 = placed_rects
         .iter()
         .map(|&r| rect_overlap_area((fence.x, fence.y, fence.w, vis_h), r))
@@ -1408,13 +1538,15 @@ fn place_new_fence_without_overlap(
     }
 
     let step = ((48.0 * mon.scale()).round() as i32).max(24);
-    let mut best_pos = (fence.x, fence.y, mon.device.clone(), cur_overlap);
-    for m in monitors {
-        let cand_w = fence.w.clamp(200, (m.work_w - 16).max(200));
+    let mut best_cand: Option<(i32, i32, i32, i32, usize, i64)> = None;
+    for (mi, m) in monitors.iter().enumerate() {
+        let max_w = (m.work_w - 16).max(64);
+        let max_h = (m.work_h - 16).max(48);
+        let cand_w = fence.w.clamp(200.min(max_w), max_w);
         let cand_h = if fence.rolled_up {
-            (54.0 * m.scale()).round() as i32
+            ((54.0 * m.scale()).round() as i32).min(max_h)
         } else {
-            fence.h.clamp(130, (m.work_h - 16).max(130))
+            fence.h.clamp(130.min(max_h), max_h)
         };
         let min_x = m.work_x + 16;
         let max_x = (m.work_x + m.work_w - cand_w - 16).max(min_x);
@@ -1428,8 +1560,11 @@ fn place_new_fence_without_overlap(
                     .iter()
                     .map(|&r| rect_overlap_area((x, y, cand_w, cand_h), r))
                     .sum();
-                if ov < best_pos.3 {
-                    best_pos = (x, y, m.device.clone(), ov);
+                let is_better = best_cand
+                    .map(|(_, _, _, _, _, best_ov)| ov < best_ov)
+                    .unwrap_or(ov < cur_overlap);
+                if is_better {
+                    best_cand = Some((x, y, cand_w, cand_h, mi, ov));
                     if ov == 0 {
                         fence.x = x;
                         fence.y = y;
@@ -1445,19 +1580,24 @@ fn place_new_fence_without_overlap(
                 if x == max_x {
                     break;
                 }
-                x = (x + step).min(max_x);
+                x = x.saturating_add(step).min(max_x);
             }
             if y == max_y {
                 break;
             }
-            y = (y + step).min(max_y);
+            y = y.saturating_add(step).min(max_y);
         }
     }
 
-    fence.x = best_pos.0;
-    fence.y = best_pos.1;
-    fence.monitor_device = best_pos.2;
-    clamp_fence_to_monitors(fence, monitors);
+    if let Some((bx, by, bw, bh, bmi, _)) = best_cand {
+        fence.x = bx;
+        fence.y = by;
+        fence.w = bw;
+        if !fence.rolled_up {
+            fence.h = bh;
+        }
+        clamp_fence_to_single_monitor(fence, &monitors[bmi]);
+    }
 }
 
 /// 拔掉副屏或进入全新屏幕组合时，为所有现有栅栏在当前存活屏幕上重新设计一整版整齐对齐布局：
@@ -1524,16 +1664,33 @@ fn auto_align_fences_for_monitors(
         }
     }
 
-    // 情况 1：所有栅栏原物理屏都还在线（纯切换主屏 / 调整显示器相对位置）
-    if orphans.is_empty() && prev_profile.is_some() {
+    // 情况 1：物理显示器集合完全未增减（纯切换主屏 / 调整显示器相对位置 / 同型号屏互换位置）
+    let cur_mon_ids = sorted_monitor_ids(monitors);
+    let same_physical_set = prev_profile
+        .map(|p| {
+            if !p.monitor_ids.is_empty() {
+                let mut prev_ids = p.monitor_ids.clone();
+                prev_ids.sort();
+                prev_ids == cur_mon_ids
+            } else {
+                orphans.is_empty()
+            }
+        })
+        .unwrap_or(false);
+
+    if same_physical_set && orphans.is_empty() {
         if let Some(prev) = prev_profile {
             for (mi, idxs) in assigned.iter().enumerate() {
                 let mon = &monitors[mi];
                 for &idx in idxs {
                     let f = &mut fences[idx];
                     if let Some(snap) = prev.fences.get(&f.id) {
-                        f.x = mon.work_x + snap.rel_x;
-                        f.y = mon.work_y + snap.rel_y;
+                        f.x = ((mon.work_x as i64) + (snap.rel_x as i64))
+                            .clamp(i32::MIN as i64, i32::MAX as i64)
+                            as i32;
+                        f.y = ((mon.work_y as i64) + (snap.rel_y as i64))
+                            .clamp(i32::MIN as i64, i32::MAX as i64)
+                            as i32;
                         f.w = snap.w;
                         f.h = snap.h;
                         f.rolled_up = snap.rolled_up;
@@ -1692,13 +1849,40 @@ pub fn relayout_all_fences_aligned_for_current_monitors(
             );
         }
     }
-    capture_current_layout_profile(cfg, monitors, true);
+    capture_layout_profile_force(cfg, monitors, true);
+}
+
+/// 辅助：检查两套显示器是否具有完全相同的物理显示器稳定 ID 集合（仅换主屏或互换位置）
+fn is_same_physical_monitor_set(
+    prev_profile: Option<&DisplayLayoutProfile>,
+    monitors: &[MonitorInfo],
+    fences: &[FenceGroup],
+) -> bool {
+    let Some(prev) = prev_profile else {
+        return false;
+    };
+    let cur_ids = sorted_monitor_ids(monitors);
+    if !prev.monitor_ids.is_empty() {
+        let mut prev_ids = prev.monitor_ids.clone();
+        prev_ids.sort();
+        if prev_ids != cur_ids {
+            return false;
+        }
+        let mon_set: HashSet<&str> = monitors.iter().map(|m| m.stable_key()).collect();
+        return fences.iter().all(|f| {
+            prev.fences
+                .get(&f.id)
+                .map(|s| !s.monitor_id.is_empty() && mon_set.contains(s.monitor_id.as_str()))
+                .unwrap_or(false)
+        });
+    }
+    false
 }
 
 /// 多显示器拓扑切换状态机（启动与运行期 `WM_DISPLAYCHANGE` / `SPI_SETWORKAREA` 共用）：
-/// - 接回副屏 / 切回曾用主屏组合：自动命中拓扑档案并精确复位；
-/// - 仅切换主屏（物理屏未拔）：按稳定物理屏 ID + 相对坐标无损跟随，不把副屏图标堆回主屏；
-/// - 拔掉副屏进入全新少屏组合：全新设计完全在存活屏幕内、左右齐边、顶底齐平、互不重叠的整齐布局并存档。
+/// - 接回副屏 / 切回曾用主屏组合：自动命中拓扑档案并精确复位（保留原档案权威期望几何，不被临时 `rcWork` 覆盖）；
+/// - 仅切换主屏或同型号物理屏互换（物理屏集合未增减）：优先按稳定物理屏 ID + 相对坐标无损跟随；
+/// - 拔掉副屏进入全新少屏组合：全新设计完全在存活屏幕内、左右齐边、顶底齐平、零重叠的整齐布局并存档。
 pub fn apply_display_topology_transition(
     cfg: &mut AppConfig,
     monitors: &[MonitorInfo],
@@ -1721,7 +1905,7 @@ pub fn apply_display_topology_transition(
             for f in &mut cfg.fences {
                 clamp_fence_to_monitors(f, monitors);
             }
-            capture_current_layout_profile(cfg, monitors, true);
+            capture_layout_profile_force(cfg, monitors, true);
             return TopologySwitchKind::InitializedFromExisting(label);
         } else {
             // 老配置里存在明显超出当前屏幕的栅栏（例如拔掉副屏后才启动），先无损抢救原始坐标到兜底档案！
@@ -1746,6 +1930,7 @@ pub fn apply_display_topology_transition(
                 DisplayLayoutProfile {
                     geometry_key: String::new(),
                     label: "历史多屏原始布局".to_string(),
+                    monitor_ids: Vec::new(),
                     user_customized: true,
                     layout_algo_ver: CURRENT_LAYOUT_ALGO_VER,
                     last_used_secs: now_epoch_secs(),
@@ -1753,37 +1938,89 @@ pub fn apply_display_topology_transition(
                 },
             );
             let _ = auto_align_fences_for_monitors(&mut cfg.fences, monitors, item_counts, None);
-            capture_current_layout_profile(cfg, monitors, false);
+            capture_layout_profile_force(cfg, monitors, false);
             return TopologySwitchKind::AutoAlignedNewTopology(label);
         }
-    }
-
-    // 情况 1：当前显示器拓扑未发生变化（如仅任务栏高度微调或复查）
-    if cfg.active_layout_key == exact_key {
-        for f in &mut cfg.fences {
-            clamp_fence_to_monitors(f, monitors);
-        }
-        if !cfg.layout_profiles.contains_key(&exact_key) {
-            capture_current_layout_profile(cfg, monitors, is_startup);
-        } else if let Some(prof) = cfg.layout_profiles.get_mut(&exact_key) {
-            prof.last_used_secs = now_epoch_secs();
-        }
-        return TopologySwitchKind::AlreadyActive;
-    }
-
-    // 情况 2：显示器拓扑发生了真实变化！先尝试匹配目标拓扑的历史档案
-    enum MatchedSource {
-        Exact(DisplayLayoutProfile),
-        Geometry(DisplayLayoutProfile),
-        LegacyClaim(DisplayLayoutProfile),
     }
 
     let profile_usable = |p: &DisplayLayoutProfile| -> bool {
         p.user_customized || p.layout_algo_ver >= CURRENT_LAYOUT_ALGO_VER
     };
 
-    let matched = if let Some(p) = cfg.layout_profiles.get(&exact_key).filter(|p| profile_usable(p)) {
-        Some(MatchedSource::Exact(p.clone()))
+    // 情况 1：当前显示器拓扑未发生变化（如 900ms settle 复查或仅任务栏工作区微调）
+    if cfg.active_layout_key == exact_key {
+        if let Some(existing_prof) = cfg.layout_profiles.get(&exact_key).cloned() {
+            if !profile_usable(&existing_prof) {
+                // 同键下命中旧版非自定义自动档案：升级重排为最新算法版本
+                let _ = auto_align_fences_for_monitors(
+                    &mut cfg.fences,
+                    monitors,
+                    item_counts,
+                    Some(&existing_prof),
+                );
+                capture_layout_profile_force(cfg, monitors, false);
+                return TopologySwitchKind::AutoAlignedNewTopology(label);
+            }
+            // 从权威档案中的期望几何重新出发做边界裁剪：若首次防抖时 rcWork 临时偏小，settle 后可 100% 弹回原始完整尺寸！
+            for f in &mut cfg.fences {
+                if let Some(snap) = existing_prof.fences.get(&f.id) {
+                    f.x = snap.x;
+                    f.y = snap.y;
+                    f.w = snap.w;
+                    f.h = snap.h;
+                    f.rolled_up = snap.rolled_up;
+                    let target_mon = monitors
+                        .iter()
+                        .find(|m| !snap.monitor_id.is_empty() && m.stable_key() == snap.monitor_id)
+                        .unwrap_or_else(|| find_monitor_for_fence(f, monitors));
+                    clamp_fence_to_single_monitor(f, target_mon);
+                } else {
+                    clamp_fence_to_monitors(f, monitors);
+                }
+            }
+            if let Some(prof_mut) = cfg.layout_profiles.get_mut(&exact_key) {
+                prof_mut.last_used_secs = now_epoch_secs();
+            }
+        } else {
+            for f in &mut cfg.fences {
+                clamp_fence_to_monitors(f, monitors);
+            }
+            capture_layout_profile_force(cfg, monitors, is_startup);
+        }
+        return TopologySwitchKind::AlreadyActive;
+    }
+
+    // 情况 2：显示器拓扑发生了真实变化！
+    // 优先级：1. 精确档案 exact_key -> 2. 同物理屏集合切主屏/互换位置 -> 3. 几何兜底档案 -> 4. 历史未映射档案认领 -> 5. 新拓扑全量重排
+    enum MatchedSource {
+        Exact(DisplayLayoutProfile),
+        Geometry(DisplayLayoutProfile),
+        LegacyClaim(DisplayLayoutProfile),
+    }
+
+    let prev_profile = cfg.layout_profiles.get(&cfg.active_layout_key).cloned();
+    let exact_hit = cfg
+        .layout_profiles
+        .get(&exact_key)
+        .filter(|p| profile_usable(p))
+        .cloned();
+
+    // 若未命中精确档案，且物理屏集合完全未变（纯切主屏或同型号双屏互换位置），优先物理屏相对跟随，避免被旧几何档案误劫持
+    if exact_hit.is_none()
+        && is_same_physical_monitor_set(prev_profile.as_ref(), monitors, &cfg.fences)
+    {
+        let _ = auto_align_fences_for_monitors(
+            &mut cfg.fences,
+            monitors,
+            item_counts,
+            prev_profile.as_ref(),
+        );
+        capture_layout_profile_force(cfg, monitors, false);
+        return TopologySwitchKind::PreservedPerPhysicalMonitor(label);
+    }
+
+    let matched = if let Some(p) = exact_hit {
+        Some(MatchedSource::Exact(p))
     } else if let Some(p) = cfg
         .layout_profiles
         .iter()
@@ -1792,22 +2029,33 @@ pub fn apply_display_topology_transition(
                 && p.geometry_key == geom_key
                 && profile_usable(p)
         })
-        .max_by_key(|(_, p)| (p.user_customized, p.last_used_secs))
+        .max_by(|(ka, pa), (kb, pb)| {
+            (pa.user_customized, pa.last_used_secs, ka.as_str())
+                .cmp(&(pb.user_customized, pb.last_used_secs, kb.as_str()))
+        })
         .map(|(_, p)| p.clone())
     {
         Some(MatchedSource::Geometry(p))
     } else if let Some(legacy) = cfg.layout_profiles.get(LEGACY_UNMAPPED_PROFILE_KEY) {
+        let mut shared_count = 0usize;
         let all_legacy_covered = cfg.fences.iter().all(|f| {
             if let Some(s) = legacy.fences.get(&f.id) {
-                let vis_h = if s.rolled_up { 56 } else { s.h };
-                let cx = s.x + s.w / 2;
-                let cy = s.y + vis_h / 2;
-                monitors.iter().any(|m| m.contains_point(cx, cy))
+                shared_count += 1;
+                monitors.iter().any(|m| {
+                    let vis_h = if s.rolled_up {
+                        (54.0 * m.scale()).round() as i64
+                    } else {
+                        s.h.max(1) as i64
+                    };
+                    let cx = (s.x as i64) + (s.w.max(0) as i64) / 2;
+                    let cy = (s.y as i64) + vis_h / 2;
+                    i64_point_in_rect(cx, cy, m.x, m.y, m.w, m.h)
+                })
             } else {
                 true
             }
         });
-        if all_legacy_covered {
+        if shared_count > 0 && all_legacy_covered {
             Some(MatchedSource::LegacyClaim(legacy.clone()))
         } else {
             None
@@ -1817,14 +2065,16 @@ pub fn apply_display_topology_transition(
     };
 
     if let Some(src) = matched {
-        let (prof, is_exact, is_legacy) = match src {
-            MatchedSource::Exact(p) => (p, true, false),
-            MatchedSource::Geometry(p) => (p, false, false),
-            MatchedSource::LegacyClaim(p) => (p, true, true),
+        let (prof, is_exact, is_geom, is_legacy) = match src {
+            MatchedSource::Exact(p) => (p, true, false, false),
+            MatchedSource::Geometry(p) => (p, false, true, false),
+            MatchedSource::LegacyClaim(p) => (p, true, false, true),
         };
 
         let mut restored_rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(cfg.fences.len());
         let mut new_indices: Vec<usize> = Vec::new();
+        let mut next_profile_map: HashMap<u32, FenceGeometrySnapshot> = HashMap::with_capacity(cfg.fences.len());
+
         for (idx, f) in cfg.fences.iter_mut().enumerate() {
             if let Some(snap) = prof.fences.get(&f.id) {
                 f.x = snap.x;
@@ -1832,18 +2082,40 @@ pub fn apply_display_topology_transition(
                 f.w = snap.w;
                 f.h = snap.h;
                 f.rolled_up = snap.rolled_up;
-                // 若按精确/几何档案恢复，优先匹配原稳定屏（换口时按坐标自动落到对应几何屏）
-                let target_mon = monitors
-                    .iter()
-                    .find(|m| !snap.monitor_id.is_empty() && m.stable_key() == snap.monitor_id)
-                    .unwrap_or_else(|| find_monitor_for_fence(f, monitors));
-                clamp_fence_to_single_monitor(f, target_mon);
-                let vis_h = if f.rolled_up {
-                    (54.0 * target_mon.scale()).round() as i32
+                // 几何兜底明确按几何坐标槽位匹配屏幕，绝不混用旧 monitor_id 导致换口/换屏错位挤压
+                let target_mon = if is_geom {
+                    find_monitor_for_fence(f, monitors)
                 } else {
-                    f.h
+                    monitors
+                        .iter()
+                        .find(|m| !snap.monitor_id.is_empty() && m.stable_key() == snap.monitor_id)
+                        .unwrap_or_else(|| find_monitor_for_fence(f, monitors))
                 };
+                clamp_fence_to_single_monitor(f, target_mon);
+                let vis_h = estimated_fence_vis_h(f, target_mon.scale());
                 restored_rects.push((f.x, f.y, f.w, vis_h));
+                // 保留历史档案中的原始期望几何，不被首次防抖时可能尚未稳定的临时 rcWork 永久篡改！
+                next_profile_map.insert(
+                    f.id,
+                    FenceGeometrySnapshot {
+                        x: snap.x,
+                        y: snap.y,
+                        w: snap.w,
+                        h: snap.h,
+                        rolled_up: snap.rolled_up,
+                        monitor_id: target_mon.stable_key().to_string(),
+                        rel_x: if is_geom || is_legacy {
+                            ((snap.x as i64) - (target_mon.work_x as i64)).clamp(-65536, 65536) as i32
+                        } else {
+                            snap.rel_x
+                        },
+                        rel_y: if is_geom || is_legacy {
+                            ((snap.y as i64) - (target_mon.work_y as i64)).clamp(-65536, 65536) as i32
+                        } else {
+                            snap.rel_y
+                        },
+                    },
+                );
             } else {
                 new_indices.push(idx);
             }
@@ -1853,19 +2125,40 @@ pub fn apply_display_topology_transition(
             let f = &mut cfg.fences[idx];
             place_new_fence_without_overlap(f, &restored_rects, monitors);
             let mon = find_monitor_for_fence(f, monitors);
-            let vis_h = if f.rolled_up {
-                (54.0 * mon.scale()).round() as i32
-            } else {
-                f.h
-            };
+            let vis_h = estimated_fence_vis_h(f, mon.scale());
             restored_rects.push((f.x, f.y, f.w, vis_h));
+            next_profile_map.insert(
+                f.id,
+                FenceGeometrySnapshot {
+                    x: f.x,
+                    y: f.y,
+                    w: f.w,
+                    h: f.h,
+                    rolled_up: f.rolled_up,
+                    monitor_id: mon.stable_key().to_string(),
+                    rel_x: ((f.x as i64) - (mon.work_x as i64)).clamp(-65536, 65536) as i32,
+                    rel_y: ((f.y as i64) - (mon.work_y as i64)).clamp(-65536, 65536) as i32,
+                },
+            );
         }
 
         if is_legacy {
             cfg.layout_profiles.remove(LEGACY_UNMAPPED_PROFILE_KEY);
         }
-        let preserved_custom = prof.user_customized;
-        capture_current_layout_profile(cfg, monitors, preserved_custom);
+        cfg.layout_profiles.insert(
+            exact_key.clone(),
+            DisplayLayoutProfile {
+                geometry_key: geom_key,
+                label: label.clone(),
+                monitor_ids: sorted_monitor_ids(monitors),
+                user_customized: prof.user_customized,
+                layout_algo_ver: CURRENT_LAYOUT_ALGO_VER,
+                last_used_secs: now_epoch_secs(),
+                fences: next_profile_map,
+            },
+        );
+        cfg.active_layout_key = exact_key.clone();
+        cfg.prune_layout_profiles(&exact_key, 24);
         return if is_exact {
             TopologySwitchKind::RestoredExactProfile(label)
         } else {
@@ -1874,14 +2167,13 @@ pub fn apply_display_topology_transition(
     }
 
     // 目标拓扑首次出现：以切换前旧拓扑的权威档案为基准（彻底避免受 WM_DPICHANGED 瞬时污染）
-    let prev_profile = cfg.layout_profiles.get(&cfg.active_layout_key).cloned();
     let preserved_only_primary_switch = auto_align_fences_for_monitors(
         &mut cfg.fences,
         monitors,
         item_counts,
         prev_profile.as_ref(),
     );
-    capture_current_layout_profile(cfg, monitors, false);
+    capture_layout_profile_force(cfg, monitors, false);
 
     if preserved_only_primary_switch {
         TopologySwitchKind::PreservedPerPhysicalMonitor(label)
@@ -2345,5 +2637,88 @@ mod tests {
             }
         }
         assert_fences_in_monitors_and_non_overlapping(&reloaded.fences, &mons3_new_ports);
+    }
+
+    #[test]
+    fn test_codex_regressions_debounce_guard_temp_rcwork_swap_and_1024x768() {
+        let (mons3, orig_fences, counts) = sample_three_monitors_and_13_fences();
+        let mut cfg = AppConfig {
+            fences: orig_fences,
+            ..Default::default()
+        };
+        let _ = apply_display_topology_transition(&mut cfg, &mons3, &counts, true);
+
+        // 回归 1：拔屏到单屏 B 并保存 B 自定义位置 -> 回到三屏 A -> 再拔到单屏 B 的 350ms 防抖期间用户点“卷起”，
+        // capture_current_layout_profile 绝不能把旧 A 坐标写入覆盖 B 的自定义档案！
+        let mons1 = vec![mons3[0].clone()];
+        let _ = apply_display_topology_transition(&mut cfg, &mons1, &counts, false);
+        cfg.fences[0].x += 17;
+        let saved_b_x = cfg.fences[0].x;
+        assert!(capture_current_layout_profile(&mut cfg, &mons1, true));
+        let _ = apply_display_topology_transition(&mut cfg, &mons3, &counts, false);
+
+        // 模拟此时显示器已切回 mons1，但 350ms 防抖尚未触发，用户点了卷起
+        cfg.fences[0].rolled_up = true;
+        assert!(!capture_current_layout_profile(&mut cfg, &mons1, true));
+        let r_b = apply_display_topology_transition(&mut cfg, &mons1, &counts, false);
+        assert!(matches!(r_b, TopologySwitchKind::RestoredExactProfile(_)));
+        assert_eq!(cfg.fences[0].x, saved_b_x, "B custom profile must survive mid-debounce edit");
+
+        // 回归 2：接回三屏时首次收到临时缩小的 rcWork，900ms settle 恢复正常 rcWork 后必须无损还原完整高度！
+        let mut mons3_temp = mons3.clone();
+        mons3_temp[1].work_h = 900; // 临时缩小的右屏工作区
+        let _ = apply_display_topology_transition(&mut cfg, &mons3_temp, &counts, false);
+        let f26_temp = cfg.fences.iter().find(|f| f.id == 26).unwrap();
+        assert!(f26_temp.h <= 900);
+        // 900ms settle 时 rcWork 恢复正常 2064
+        let r_settle = apply_display_topology_transition(&mut cfg, &mons3, &counts, false);
+        assert!(matches!(r_settle, TopologySwitchKind::AlreadyActive));
+        let f26_final = cfg.fences.iter().find(|f| f.id == 26).unwrap();
+        assert_eq!(f26_final.h, 1062, "settle must restore exact full height from authoritative profile");
+
+        // 回归 3：同型号双屏互换物理位置（几何指纹与旧档案相同），优先走物理屏相对跟随而非错配挤压！
+        let mut swapped_mons2 = vec![mons3[0].clone(), mons3[1].clone()];
+        let mut cfg_swap = AppConfig {
+            fences: vec![
+                make_test_fence(21, 100, 60, 800, 600, "\\\\.\\DISPLAY29"),
+                make_test_fence(22, 1200, 60, 800, 600, "\\\\.\\DISPLAY29"),
+                make_test_fence(26, 3940, 60, 900, 700, "\\\\.\\DISPLAY30"),
+            ],
+            ..Default::default()
+        };
+        let _ = apply_display_topology_transition(&mut cfg_swap, &swapped_mons2, &counts, true);
+        // 互换左右两块同分辨率物理屏的坐标与主副角色
+        swapped_mons2[0].is_primary = false;
+        swapped_mons2[0].x = 3840;
+        swapped_mons2[0].work_x = 3840;
+        swapped_mons2[1].is_primary = true;
+        swapped_mons2[1].x = 0;
+        swapped_mons2[1].work_x = 0;
+        let r_sw = apply_display_topology_transition(&mut cfg_swap, &swapped_mons2, &counts, false);
+        assert!(matches!(r_sw, TopologySwitchKind::PreservedPerPhysicalMonitor(_)));
+        assert_fences_in_monitors_and_non_overlapping(&cfg_swap.fences, &swapped_mons2);
+        // 栅栏 #21 和 #22 应跟着原屏移至 x=3840 侧且保持相对偏移 100 和 1200（绝不挤在一条边！）
+        assert_eq!(cfg_swap.fences[0].x, 3840 + 100);
+        assert_eq!(cfg_swap.fences[1].x, 3840 + 1200);
+
+        // 回归 4：1024×768 / 96 DPI 单屏排 13 个栅栏，所有可见矩形严格 0 重叠且全在工作区内！
+        let mon_xga = MonitorInfo {
+            device: "\\\\.\\DISPLAY1".into(),
+            stable_id: "xga_mon".into(),
+            x: 0,
+            y: 0,
+            w: 1024,
+            h: 768,
+            work_x: 0,
+            work_y: 0,
+            work_w: 1024,
+            work_h: 728,
+            dpi: 96,
+            is_primary: true,
+        };
+        let mut fences_13 = sample_three_monitors_and_13_fences().1;
+        let all_idx: Vec<usize> = (0..fences_13.len()).collect();
+        layout_fences_on_single_monitor(&mon_xga, &all_idx, &mut fences_13, &counts, true);
+        assert_fences_in_monitors_and_non_overlapping(&fences_13, std::slice::from_ref(&mon_xga));
     }
 }

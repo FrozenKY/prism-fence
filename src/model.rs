@@ -793,10 +793,10 @@ impl FenceGeometrySnapshot {
 
     pub fn from_json(v: &JsonVal) -> Option<Self> {
         let obj = v.as_obj()?;
-        let x = obj.get("x")?.as_i32_exact()?;
-        let y = obj.get("y")?.as_i32_exact()?;
-        let w = obj.get("w")?.as_i32_exact()?.clamp(200, 7680);
-        let h = obj.get("h")?.as_i32_exact()?.clamp(120, 4320);
+        let x = obj.get("x")?.as_i32_exact()?.clamp(-65536, 65536);
+        let y = obj.get("y")?.as_i32_exact()?.clamp(-65536, 65536);
+        let w = obj.get("w")?.as_i32_exact()?.clamp(120, 7680);
+        let h = obj.get("h")?.as_i32_exact()?.clamp(80, 4320);
         let rolled_up = obj
             .get("rolled_up")
             .and_then(|v| v.as_bool())
@@ -809,11 +809,13 @@ impl FenceGeometrySnapshot {
         let rel_x = obj
             .get("rel_x")
             .and_then(|v| v.as_i32_exact())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .clamp(-65536, 65536);
         let rel_y = obj
             .get("rel_y")
             .and_then(|v| v.as_i32_exact())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .clamp(-65536, 65536);
         Some(Self {
             x,
             y,
@@ -834,6 +836,8 @@ pub const CURRENT_LAYOUT_ALGO_VER: u8 = 2;
 pub struct DisplayLayoutProfile {
     pub geometry_key: String,
     pub label: String,
+    /// 记录当时拓扑的完整物理显示器稳定 ID 集合（用于准确区分“纯切主屏/换位”与“新增/拔掉空副屏”）
+    pub monitor_ids: Vec<String>,
     pub user_customized: bool,
     pub layout_algo_ver: u8,
     pub last_used_secs: u64,
@@ -845,6 +849,12 @@ impl DisplayLayoutProfile {
         let mut m = BTreeMap::new();
         m.insert("geometry_key".into(), JsonVal::Str(self.geometry_key.clone()));
         m.insert("label".into(), JsonVal::Str(self.label.clone()));
+        if !self.monitor_ids.is_empty() {
+            m.insert(
+                "monitor_ids".into(),
+                JsonVal::Arr(self.monitor_ids.iter().cloned().map(JsonVal::Str).collect()),
+            );
+        }
         m.insert("user_customized".into(), JsonVal::Bool(self.user_customized));
         m.insert(
             "layout_algo_ver".into(),
@@ -871,6 +881,16 @@ impl DisplayLayoutProfile {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
+        let mut monitor_ids = Vec::new();
+        if let Some(arr) = obj.get("monitor_ids").and_then(|x| x.as_arr()) {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    if !s.is_empty() {
+                        monitor_ids.push(s.to_string());
+                    }
+                }
+            }
+        }
         let user_customized = obj
             .get("user_customized")
             .and_then(|x| x.as_bool())
@@ -904,6 +924,7 @@ impl DisplayLayoutProfile {
         Some(Self {
             geometry_key,
             label,
+            monitor_ids,
             user_customized,
             layout_algo_ver,
             last_used_secs,
@@ -1269,6 +1290,13 @@ impl AppConfig {
         ));
 
         let payload = val.to_string_pretty();
+        if payload.len() > MAX_JSON_BYTES {
+            return Err(format!(
+                "配置文件序列化体积 ({} 字节) 超出安全上限 ({} 字节)，已取消写入以保护原配置",
+                payload.len(),
+                MAX_JSON_BYTES
+            ));
+        }
         let mut f = OpenOptions::new()
             .write(true)
             .create_new(true)

@@ -17,7 +17,7 @@
 
 ## 核心亮点
 
-- **零外部 Crate 纯原生 Rust**：不依赖 Electron / WebView2 / 第三方 GUI 框架，直接基于标准库与 Win32 / COM / OLE / DWM / Shell / GDI+ 编写；`+crt-static` 单文件静态编译体积约 **1.2 MB**，零 `explorer.exe` 注入，静止态近乎 0% CPU 占用。
+- **零外部 Crate 纯原生 Rust**：不依赖 Electron / WebView2 / 第三方 GUI 框架，直接基于标准库与 Win32 / COM / OLE / DWM / Shell / GDI+ 编写；`x86_64-pc-windows-msvc` + `+crt-static` 单文件静态编译体积约 **1.3 MB**，零 `explorer.exe` 注入。
 - **物理容器仓 + 独立强杀恢复守卫（`--crash-guard`）**：真实接管整理桌面快捷方式与文件，支持文件夹门户映射、多选框选、`F2` 原子改名、`Ctrl+C`/`Ctrl+V` 剪贴板互操作与回收站删除；正常退出或进程被强杀时自动将图标无损归还原生桌面。
 - **原生 COM OLE `IDropTarget` 拖放**：支持普通快捷方式/文件及 Windows 五大系统虚拟图标（此电脑、用户文件、回收站、控制面板、网络）双向拖入、跨栏转移与退回桌面。
 - **多显示器硬件拓扑档案与自动对齐复位**：基于 `EnumDisplayDevicesW` 物理硬件 ID 识别屏幕，独立保存每套屏幕组合的布局档案：
@@ -35,7 +35,7 @@
 
 ## 从源码构建
 
-仅需 Windows 10/11 与 Rust 稳定版工具链（`x86_64-pc-windows-msvc`），无需下载任何外部依赖包：
+仅需 Windows 10/11、Rust 稳定版工具链（`stable-x86_64-pc-windows-msvc` 与 `clippy` 组件）、Visual Studio C++ 构建工具（MSVC 链接器）及 Windows SDK，无需下载任何外部 Crate 依赖：
 
 ```powershell
 # 运行全量单元测试

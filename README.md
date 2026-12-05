@@ -23,10 +23,10 @@ Most desktop organizers rely on Electron, WebView2, shell DLL injection, or heav
 | Metric | PrismFence |
 | :--- | :--- |
 | External Cargo crates | **0** (hand-rolled RFC 8259 JSON parser, Win32/COM FFI, GDI+ renderer) |
-| Release binary size | **~1.2 MB** single static `.exe` (`+crt-static`, LTO, stripped) |
+| Release binary size | **~1.3 MB** single static `.exe` (`x86_64-pc-windows-msvc`, `+crt-static`, LTO, stripped) |
 | Shell injection | **None** (zero DLL injection into `explorer.exe`) |
 | DPI awareness | **Per-Monitor V2** (mixed 100% / 150% / 200% / 250% 4K multi-monitor) |
-| Data safety | **Independent `--crash-guard` watchdog** restores every icon even after `TerminateProcess` |
+| Data safety | **Independent `--crash-guard` watchdog** recovers desktop icons & system-icon registry state even after `TerminateProcess` |
 
 ---
 
@@ -86,7 +86,7 @@ PrismFence is actively maintained in the open, with the next engineering milesto
 
 ## Build from Source
 
-Requires the Rust toolchain (`stable-x86_64-pc-windows-msvc`) on Windows 10/11. No external crates or internet downloads are required once Rust is installed.
+Requires Windows 10/11 with the Rust `stable-x86_64-pc-windows-msvc` toolchain (`rustup component add clippy`), Visual Studio **Desktop development with C++** (MSVC linker), and the **Windows 10/11 SDK**. No external crates or internet downloads are required once Rust is installed.
 
 ```powershell
 # Run all unit tests
