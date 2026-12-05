@@ -1,0 +1,22 @@
+# Rust / Cargo 构建产物
+/target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+*.lib
+*.exp
+
+# 本地临时文件与备份
+*.tmp
+*.bak
+*.log
+*.png
+*.jpg
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器与 IDE
+.vscode/
+.idea/

@@ -1,0 +1,16 @@
+[package]
+name = "prism-fence"
+version = "1.0.0"
+edition = "2021"
+description = "PrismFence (棱镜栅栏) — 纯 Rust 零依赖现代磨砂玻璃桌面分类图标整理工具"
+
+[[bin]]
+name = "prism-fence"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
