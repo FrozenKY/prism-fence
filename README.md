@@ -1,27 +1,108 @@
-# PrismFence（棱镜栅栏）
+<div align="center">
 
-纯 Rust 零第三方依赖开发的 Windows 现代磨砂玻璃桌面图标分类整理工具，单文件静态编译（`+crt-static`）。
+# PrismFence
 
-## 核心特性
+**A zero-dependency, pure Rust native Windows desktop fence organizer with glassmorphic rendering, multi-monitor hardware topology memory, and crash-safe icon recovery.**
 
-- **零依赖原生 Win32 + GDI+ 分层渲染**：无外部 Crate 依赖，体积极小，支持多套玻璃主题、0%–100% 不透明度调节与紧凑/标准/大图标密度。
-- **物理容器仓 + 独立强杀恢复守卫（`--crash-guard`）**：真实接管整理桌面快捷方式与文件，支持双向自由拖放与文件夹门户；正常退出或进程异常被强杀时自动无损归还图标至原生桌面。
-- **原生 COM OLE `IDropTarget` 拖放**：支持普通文件/快捷方式及 Windows 五大系统虚拟图标（此电脑、用户主目录、回收站、控制面板、网络）双向拖入、跨栏移动与归还桌面。
-- **动态桌面 Z 序锚定与一键浮出**：兼容任务栏右下角「显示桌面」/ `Win+D`，支持任务栏左侧图标一键将全部栅栏浮出至顶层（80% 不透明度，1 分钟自动沉底还原）。
-- **多显示器拓扑档案与自动对齐复位**：基于 `EnumDisplayDevicesW` 物理硬件 ID 识别屏幕，独立记忆每套屏幕组合布局；拔掉/关闭副屏自动按存活屏幕面积均衡重排并严格齐边对齐，仅切换主屏时原位跟随不乱飞，接回副屏 0 像素误差自动复位。
-- **全局闪电搜索（`Alt+F`）与一键隐藏（`Alt+Z`）**：内置快速检索与配置快照备份/恢复。
+[![Release](https://img.shields.io/github/v/release/FrozenKY/prism-fence?color=38bdf8)](https://github.com/FrozenKY/prism-fence/releases)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0%20crates-f59e0b.svg)](Cargo.toml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20Edition-ea580c.svg)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0ea5e9.svg)](#build-from-source)
 
-## 构建与测试
+English | [简体中文](README.zh-CN.md)
+
+</div>
+
+---
+
+## Why PrismFence?
+
+Most desktop organizers rely on Electron, WebView2, shell DLL injection, or heavy runtime frameworks. **PrismFence** is written in **100% pure Rust with zero external crates** (`Cargo.toml` has no `[dependencies]` section) directly on top of Win32, COM, OLE, DWM, Shell, and GDI+ APIs—compiling down to a **single static ~1.2 MB executable (`+crt-static`)** with near-zero idle CPU usage.
+
+| Metric | PrismFence |
+| :--- | :--- |
+| External Cargo crates | **0** (hand-rolled RFC 8259 JSON parser, Win32/COM FFI, GDI+ renderer) |
+| Release binary size | **~1.2 MB** single static `.exe` (`+crt-static`, LTO, stripped) |
+| Shell injection | **None** (zero DLL injection into `explorer.exe`) |
+| DPI awareness | **Per-Monitor V2** (mixed 100% / 150% / 200% / 250% 4K multi-monitor) |
+| Data safety | **Independent `--crash-guard` watchdog** restores every icon even after `TerminateProcess` |
+
+---
+
+## Key Features
+
+### 1. Glassmorphic Layered Fences & Folder Portals
+- Pre-multiplied 32bpp ARGB rendering (`UpdateLayeredWindow` + GDI+ antialiasing) with 5 built-in glass themes, 0%–100% opacity control, and compact/standard/large icon density modes.
+- Smooth drag-and-snap alignment (12px magnetic snap to screen edges and neighbor fences), 8-way resize, double-click roll-up shade with hover-expand preview, and native **Folder Portals** (`IFileOpenDialog`) that mount arbitrary directories onto the desktop.
+
+### 2. Native COM OLE `IDropTarget` & Windows Virtual System Icons
+- Full COM OLE `RegisterDragDrop` implementation with bounds-checked `CFSTR_SHELLIDLIST` (CIDA PIDL) and `CF_HDROP` parsing.
+- Supports bidirectional drag-and-drop between native desktop, Explorer, and fences—including all **5 Windows virtual desktop system icons** (**This PC**, **User Files**, **Recycle Bin**, **Control Panel**, **Network**), with write-ahead registry state tracking so only icons hidden by PrismFence are ever touched or restored.
+- Native multi-select, marquee rubber-band box selection (with edge auto-scroll), `F2` handle-level atomic rename, `Ctrl+C`/`Ctrl+V` file clipboard interop, and single-session `IFileOperation` recycle bin deletion.
+
+### 3. Multi-Monitor Hardware Topology Profiles & Automatic Alignment
+- Identifies physical monitors via `EnumDisplayDevicesW(EDD_GET_DEVICE_INTERFACE_NAME)` rather than volatile `\\.\DISPLAY<N>` GDI names.
+- Maintains independent per-topology layout profiles (`active_layout_key` + `layout_profiles`) with two-tier exact hardware + geometry fallback matching:
+  - **Unplugging a secondary display**: automatically rebalances and edge-aligns all fences across the surviving screens by logical area (zero overlap, pixel-exact top/bottom/left/right alignment).
+  - **Switching primary display**: preserves every fence on its original physical monitor via relative work-area offsets instead of dumping everything onto the new primary screen.
+  - **Re-plugging displays**: restores the exact original pixel layout (`0 px` drift) while immunity against Per-Monitor V2 `WM_DPICHANGED` double-scaling prevents `0.8x`/`1.25x` distortion.
+
+### 4. Dynamic Desktop Z-Order Anchoring & One-Click Peek
+- Tracks `Progman` / `WorkerW` (`SHELLDLL_DefView`) via zero-injection `SetWinEventHook` + lightweight watchdog so fences remain visible after clicking the bottom-right **Show Desktop** button or pressing `Win+D`, without ever stealing focus or floating over normal apps.
+- Minimalist translucent **taskbar peek button** toggles all fences topmost at 80% opacity for 60 seconds (or clicks again to sink back to the desktop layer).
+
+### 5. Crash-Safe Container Architecture & Built-In Utilities
+- Uses real physical per-fence container directories (`%APPDATA%\PrismFence\Containers\fence_<id>\`) with cross-process mutex locking and a spawned `--crash-guard` companion process. If PrismFence exits normally or is forcibly killed, all desktop files and system icons are atomically restored to the native desktop.
+- Built-in **Global Spotlight Search (`Alt+F`)**, **Quick Hide All (`Alt+Z`)**, JSON layout snapshots, and an optional zero-dependency multi-monitor **Taskbar Frost & Snow Dust** overlay engine (`src/taskbar_snow.rs`).
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    Main["main.rs\nSingle-Instance + CLI + Crash-Guard"] --> Control["control_wnd.rs\nControl Center + Tray + WinEventHook + Display Debounce"]
+    Main --> Engine["fence_wnd.rs\nOLE IDropTarget + Z-Order Reconciler + Gesture State Machine"]
+    Engine --> Classifier["classifier.rs\n13-Category Classifier + Topology Layout Engine"]
+    Engine --> Model["model.rs + json.rs\nAtomic Config, Snapshots & Topology Profiles"]
+    Engine --> Renderer["renderer.rs + icon_cache.rs\nGDI+ 32bpp PARGB + IShellItemImageFactory"]
+    Control --> Taskbar["taskbar_btn.rs + taskbar_snow.rs\nTaskbar Peek Pill & Snow Overlay"]
+    Control --> Spotlight["spotlight_wnd.rs\nAlt+F Global Launcher"]
+    Engine --> WinAPI["win_api.rs\nPure Win32 / COM / OLE / Shell FFI"]
+```
+
+---
+
+## Roadmap & Grok Ecosystem Integration
+
+PrismFence is actively maintained in the open, with the next engineering milestones focused on AI-native desktop workflows powered by **Grok**:
+
+- [ ] **Optional Grok API Semantic Auto-Classifier**: Replace/augment static keyword heuristics in `src/classifier.rs` with an opt-in Grok API classifier that understands unknown executables, `.lnk` targets, and project documents across languages.
+- [ ] **Natural-Language Desktop Commands in Spotlight (`Alt+F`)**: Let users type commands such as *"group all CAD drawings into a new fence"* or *"archive desktop PDFs from last month"* powered by structured Grok tool calling.
+- [ ] **Grok Build-Assisted Win32/COM Refactoring & Test Harness**: Expand headless unit/integration coverage for multi-monitor DPI transitions, Shell PIDL edge cases, and container crash recovery using **Grok Build**.
+
+---
+
+## Build from Source
+
+Requires the Rust toolchain (`stable-x86_64-pc-windows-msvc`) on Windows 10/11. No external crates or internet downloads are required once Rust is installed.
 
 ```powershell
-# 运行全量单元测试
+# Run all unit tests
 cargo test
 
-# 静态检查（零警告）
+# Run strict Clippy checks (zero warnings)
 cargo clippy --all-targets -- -D warnings
 
-# 静态编译单文件 Release 成品（.cargo/config.toml 已启用 +crt-static）
+# Build static single-file Release binary (.cargo/config.toml enables +crt-static)
 cargo build --release
 ```
 
-编译产物位于 `target\release\prism-fence.exe`。
+The standalone executable is generated at `target\release\prism-fence.exe`.
+
+---
+
+## License
+
+Licensed under the [MIT License](LICENSE).

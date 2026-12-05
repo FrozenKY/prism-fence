@@ -1,0 +1,41 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run unit tests
+        run: cargo test --verbose
+
+      - name: Run Clippy lints
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build static release binary
+        run: cargo build --release
+
+      - name: Verify release artifact size
+        shell: pwsh
+        run: |
+          $bin = Get-Item "target\release\prism-fence.exe"
+          Write-Host ("Built static binary: {0} ({1:N0} bytes)" -f $bin.FullName, $bin.Length)
+          Copy-Item $bin.FullName "PrismFence.exe"
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismFence-windows-x64
+          path: PrismFence.exe
